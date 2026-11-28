@@ -83,6 +83,49 @@ jobs:
         saved = CrumpConfig.from_yaml(path)
         assert "columns" not in saved.to_yaml_dict()["jobs"]["sales"]["filename_to_column"]
 
+    @pytest.mark.parametrize("value", [True, False, None])
+    def test_zero_row_files_option_roundtrip(self, tmp_path: Path, value: bool | None) -> None:
+        option = "" if value is None else f"zero_row_files_used_to_delete_old_rows: {value}"
+        path = tmp_path / "crump.yml"
+        path.write_text(f"""
+jobs:
+  sales:
+    target_table: sales
+    id_mapping:
+      sale_id: id
+    filename_to_column:
+      template: 'sales_[day].csv'
+      {option}
+      columns:
+        day: {{use_to_delete_old_rows: true}}
+        """)
+        config = CrumpConfig.from_yaml(path)
+        ftc = config.jobs["sales"].filename_to_column
+        assert ftc is not None
+        assert ftc.zero_row_files_used_to_delete_old_rows is bool(value)
+        config.save_to_yaml(path)
+        saved = CrumpConfig.from_yaml(path).to_yaml_dict()["jobs"]["sales"]
+        assert saved["filename_to_column"].get("zero_row_files_used_to_delete_old_rows") is (
+            True if value else None
+        )
+
+    def test_zero_row_files_option_must_be_boolean(self, tmp_path: Path) -> None:
+        path = tmp_path / "crump.yml"
+        path.write_text("""
+jobs:
+  sales:
+    target_table: sales
+    id_mapping:
+      sale_id: id
+    filename_to_column:
+      template: 'sales_[day].csv'
+      zero_row_files_used_to_delete_old_rows: "yes please"
+      columns:
+        day: {use_to_delete_old_rows: true}
+        """)
+        with pytest.raises(ValueError, match="must be true or false"):
+            CrumpConfig.from_yaml(path)
+
     @pytest.mark.parametrize(
         ("id_mapping", "template", "message"),
         [

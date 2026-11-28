@@ -1035,6 +1035,52 @@ class DatabaseConnection:
             table_name, id_columns, filter_columns, current_ids
         )
 
+    def _matching_records(
+        self, table_name: str, filter_columns: dict[str, Any]
+    ) -> tuple[str, str, tuple]:
+        """WHERE clause, its params and the table identifier for rows matching every filter."""
+        if not self.backend:
+            raise RuntimeError("Database connection not established")
+        if isinstance(self.backend, PostgreSQLBackend):
+            conditions, params = _postgres_filter(filter_columns)
+            where = sql.SQL(" AND ").join(conditions).as_string(self.backend.conn)
+            table = sql.Identifier(table_name).as_string(self.backend.conn)
+        else:
+            sqlite_conditions, params = _sqlite_filter(filter_columns)
+            where = " AND ".join(sqlite_conditions)
+            table = f'"{table_name}"'
+        return table, where, tuple(params)
+
+    def count_matching_records(self, table_name: str, filter_columns: dict[str, Any]) -> int:
+        """Count rows matching every filter column (used for zero-row cleanup)."""
+        if not filter_columns:
+            return 0
+        table, where, params = self._matching_records(table_name, filter_columns)
+        assert self.backend is not None
+        rows = self.backend.fetchall(f"SELECT COUNT(*) FROM {table} WHERE {where}", params)
+        return rows[0][0] if rows else 0
+
+    def delete_matching_records(self, table_name: str, filter_columns: dict[str, Any]) -> int:
+        """Delete every row matching all filter columns (used for zero-row cleanup)."""
+        count = self.count_matching_records(table_name, filter_columns)
+        if count:
+            table, where, params = self._matching_records(table_name, filter_columns)
+            assert self.backend is not None
+            self.backend.execute(f"DELETE FROM {table} WHERE {where}", params)
+            self.backend.commit()
+        return count
+
+    @staticmethod
+    def _deletes_on_zero_rows(job: CrumpJob, file_path: Path, synced_ids: set[tuple]) -> bool:
+        """Whether a file with no data rows should delete every row matching its filters."""
+        if synced_ids or not job.filename_to_column:
+            return False
+        if not job.filename_to_column.zero_row_files_used_to_delete_old_rows:
+            return False
+        # Only a genuinely empty file counts: rows rejected by validation never delete.
+        with create_reader(file_path, file_format=_detect_file_format(file_path)) as reader:
+            return next(iter(reader), None) is None
+
     def get_existing_indexes(self, table_name: str) -> set[str]:
         """Get set of existing index names for a table."""
         if not self.backend:
@@ -2054,8 +2100,9 @@ class DatabaseConnection:
 
         Filename ID values and cleanup values are checked with the strict row validation,
         so a value that would be truncated, nulled or rejected on insert fails before any
-        writes instead of producing a key or filter that can never match. When the
-        primary key includes filename values, cleanup is also scoped to every one of them.
+        writes instead of producing a key or filter that can never match. Only columns
+        marked ``use_to_delete_old_rows`` become filters; filename ID values are checked
+        but do not narrow cleanup.
 
         Older versions stored filename values as extracted (e.g. ``20240229``), so where
         a column can still hold that spelling (any SQLite column, or a PostgreSQL text
@@ -2116,7 +2163,9 @@ class DatabaseConnection:
         )
         is_sqlite = not isinstance(self.backend, PostgreSQLBackend)
         values: dict[str, Any] = {}
-        for column, raw_value in raw.items():
+        for col in cleanup.values():
+            column = col.db_column
+            raw_value = raw[column]
             value = validated[column]
             assert raw_value is not None
             stored_type = existing.get(column.lower(), "").lower()
@@ -2328,9 +2377,14 @@ class DatabaseConnection:
 
         # Count stale records that would be deleted
         if delete_key_values and summary.table_exists:
-            summary.rows_to_delete = self.count_stale_records_compound(
-                job.target_table, job.primary_keys, delete_key_values, synced_ids
-            )
+            if self._deletes_on_zero_rows(job, file_path, synced_ids):
+                summary.rows_to_delete = self.count_matching_records(
+                    job.target_table, delete_key_values
+                )
+            else:
+                summary.rows_to_delete = self.count_stale_records_compound(
+                    job.target_table, job.primary_keys, delete_key_values, synced_ids
+                )
 
         return summary
 
@@ -2388,9 +2442,12 @@ class DatabaseConnection:
 
             # Clean up stale records
             if delete_key_values:
-                rows_deleted = self.delete_stale_records_compound(
-                    job.target_table, primary_keys, delete_key_values, synced_ids
-                )
+                if self._deletes_on_zero_rows(job, file_path, synced_ids):
+                    rows_deleted = self.delete_matching_records(job.target_table, delete_key_values)
+                else:
+                    rows_deleted = self.delete_stale_records_compound(
+                        job.target_table, primary_keys, delete_key_values, synced_ids
+                    )
 
             success = True
             return rows_synced

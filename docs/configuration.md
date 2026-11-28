@@ -80,12 +80,15 @@ crump sync sales_2024-01-16.csv --config crump_config.yml --job sales
 ```
 
 With the key `(id, sale_date)`, the same `sale_id` can occur on both dates.
-When `use_to_delete_old_rows` is enabled, cleanup (including in a dry run)
-only considers rows that match **every** filename-derived key value and every
-marked cleanup column. Otherwise syncing one file would delete the rows of every
-other file that shares its cleanup value. A missing or empty required filename
-capture stops the sync. For CDF input, filename keys are read from the original
-CDF filename.
+Cleanup (including in a dry run) uses only the columns marked
+`use_to_delete_old_rows`, exactly as without filename keys: a filename key that is
+not marked does not narrow it. For example, with the template
+`sales_[region]_[shop]_[date].csv`, keys `shop` and `date`, and cleanup on `region`
+and `date`, syncing `sales_east_01_2024-01-15.csv` deletes every `east` row for
+2024-01-15 that is not in the file, including other shops' rows. Mark `shop` as well
+to keep each shop's rows separate. A missing or empty required filename capture
+stops the sync. For CDF input, filename keys are read from the original CDF
+filename.
 
 A key-only placeholder needs no `columns` entry:
 
@@ -530,6 +533,9 @@ This matches files like `imap_level2_primary_20240115_v002.cdf`.
 | `type` | string | No | SQL data type (e.g., `date`, `varchar(10)`, `integer`) |
 | `use_to_delete_old_rows` | boolean | No | Use this column to identify stale records for deletion |
 
+`zero_row_files_used_to_delete_old_rows` (boolean, default `false`) is set on
+`filename_to_column` itself, next to `template`/`regex`. See below.
+
 #### Automatic Cleanup
 
 When `use_to_delete_old_rows: true` is set, crump will:
@@ -539,8 +545,25 @@ When `use_to_delete_old_rows: true` is set, crump will:
 3. Delete rows with matching values but IDs not in the current CSV
 4. Preserve rows with different values
 
-An input file with no valid rows deletes nothing, so an empty or truncated file
-cannot wipe existing data. To remove all rows for a value, delete them directly.
+Cleanup filters on every column marked `use_to_delete_old_rows`, and only those.
+
+By default a file with no data rows (for example a header-only CSV) deletes
+nothing, so an empty or truncated file cannot wipe existing data. Set
+`zero_row_files_used_to_delete_old_rows: true` to make such a file delete every row
+matching its `use_to_delete_old_rows` values instead:
+
+```yaml
+filename_to_column:
+  template: "sales_[date].csv"
+  zero_row_files_used_to_delete_old_rows: true
+  columns:
+    date:
+      type: date
+      use_to_delete_old_rows: true
+```
+
+Syncing a header-only `sales_2024-01-15.csv` then deletes every row for 2024-01-15.
+A file whose rows were all rejected by validation still deletes nothing.
 
 **Example Workflow:**
 

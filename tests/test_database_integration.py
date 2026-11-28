@@ -13,58 +13,107 @@ from tests.db_test_utils import execute_query, get_table_columns, get_table_inde
 class TestDatabaseIntegration:
     """Integration tests with SQLite and PostgreSQL databases."""
 
-    def test_filename_keys_isolate_upserts_and_cleanup(self, tmp_path: Path, db_url: str) -> None:
+    @pytest.mark.parametrize("zero_row_deletes", [False, True])
+    def test_filename_keys_upserts_and_cleanup(
+        self, tmp_path: Path, db_url: str, zero_row_deletes: bool
+    ) -> None:
+        """Cleanup filters only on use_to_delete_old_rows columns, a subset of the filename
+        columns here: region (not a key) and day (a key) but not shop (a key)."""
+        config_file = tmp_path / "crump.yml"
+        config_file.write_text(f"""
+jobs:
+  sales:
+    target_table: sales
+    id_mapping:
+      shop: {{source: filename}}
+      sale_id: {{db_column: id, type: integer}}
+      day: {{source: filename}}
+    filename_to_column:
+      template: "sales_[region]_[shop]_[day].csv"
+      zero_row_files_used_to_delete_old_rows: {str(zero_row_deletes).lower()}
+      columns:
+        region: {{use_to_delete_old_rows: true}}
+        shop: {{db_column: shop_id, type: integer}}
+        day: {{db_column: sale_date, type: date, use_to_delete_old_rows: true}}
+""")
+        job = CrumpConfig.from_yaml(config_file).jobs["sales"]
+        first = tmp_path / "sales_east_01_2024-01-15.csv"
+        other_shop = tmp_path / "sales_east_02_2024-01-15.csv"
+        other_date = tmp_path / "sales_east_01_2024-01-16.csv"
+        other_region = tmp_path / "sales_west_03_2024-01-15.csv"
+        for path in (first, other_date, other_region):
+            path.write_text("sale_id,value\n1,original\n2,stale\n3,keep\n")
+            assert sync_file_to_db(path, job, db_url) == 3
+
+        def stored() -> list:
+            return execute_query(
+                db_url,
+                "SELECT region, shop_id, CAST(sale_date AS TEXT), id, value "
+                "FROM sales ORDER BY region, shop_id, sale_date, id",
+            )
+
+        kept = [
+            ("east", 1, "2024-01-16", 1, "original"),
+            ("east", 1, "2024-01-16", 2, "stale"),
+            ("east", 1, "2024-01-16", 3, "keep"),
+            ("west", 3, "2024-01-15", 1, "original"),
+            ("west", 3, "2024-01-15", 2, "stale"),
+            ("west", 3, "2024-01-15", 3, "keep"),
+        ]
+        first.write_text("sale_id,value\n")
+        if zero_row_deletes:
+            # An empty file deletes every row for east on 2024-01-15
+            assert sync_file_to_db_dry_run(first, job, db_url).rows_to_delete == 3
+            assert sync_file_to_db(first, job, db_url) == 0
+            assert stored() == kept
+            return
+
+        # By default an empty file deletes nothing, so a truncated input cannot wipe rows
+        assert sync_file_to_db_dry_run(first, job, db_url).rows_to_delete == 0
+        assert sync_file_to_db(first, job, db_url) == 0
+        assert execute_query(db_url, "SELECT COUNT(*) FROM sales") == [(9,)]
+
+        # shop is not marked use_to_delete_old_rows, so a file for another shop in east
+        # on 2024-01-15 replaces shop 01's rows for that region and date.
+        other_shop.write_text("sale_id,value\n1,original\n2,stale\n3,keep\n")
+        assert sync_file_to_db_dry_run(other_shop, job, db_url).rows_to_delete == 3
+        assert sync_file_to_db(other_shop, job, db_url) == 3
+
+        first.write_text("sale_id,value\n1,corrected\n3,keep\n")
+        summary = sync_file_to_db_dry_run(first, job, db_url)
+        assert (summary.rows_to_sync, summary.rows_to_delete) == (2, 3)
+        assert sync_file_to_db(first, job, db_url) == 2
+        assert stored() == [
+            ("east", 1, "2024-01-15", 1, "corrected"),
+            ("east", 1, "2024-01-15", 3, "keep"),
+            *kept,
+        ]
+
+    def test_zero_row_deletes_ignore_files_with_rejected_rows(
+        self, tmp_path: Path, db_url: str
+    ) -> None:
+        """Only a file with no data rows triggers zero-row cleanup, not rejected rows."""
         config_file = tmp_path / "crump.yml"
         config_file.write_text("""
 jobs:
   sales:
     target_table: sales
     id_mapping:
-      shop: {source: filename}
       sale_id: {db_column: id, type: integer}
-      day: {source: filename}
     filename_to_column:
-      template: "sales_[region]_[shop]_[day].csv"
+      template: "sales_[day].csv"
+      zero_row_files_used_to_delete_old_rows: true
       columns:
-        region: {use_to_delete_old_rows: true}
-        shop: {db_column: shop_id, type: integer}
-        day: {db_column: sale_date, type: date}
+        day: {type: date, use_to_delete_old_rows: true}
 """)
         job = CrumpConfig.from_yaml(config_file).jobs["sales"]
-        first = tmp_path / "sales_east_01_2024-01-15.csv"
-        other_shop = tmp_path / "sales_east_02_2024-01-15.csv"
-        other_date = tmp_path / "sales_east_01_2024-01-16.csv"
-        for path in (first, other_shop, other_date):
-            path.write_text("sale_id,value\n1,original\n2,stale\n3,keep\n")
-            assert sync_file_to_db(path, job, db_url) == 3
-
-        # An empty file never deletes, so a truncated input cannot wipe existing rows.
-        first.write_text("sale_id,value\n")
-        assert sync_file_to_db_dry_run(first, job, db_url).rows_to_delete == 0
-        assert sync_file_to_db(first, job, db_url) == 0
-
-        # Cleanup matches region and every filename key (shop 01, 2024-01-15), so only
-        # sale 2 of this file is deleted; other shops and dates in "east" are kept.
-        first.write_text("sale_id,value\n1,corrected\n3,keep\n")
-        summary = sync_file_to_db_dry_run(first, job, db_url)
-        assert (summary.rows_to_sync, summary.rows_to_delete) == (2, 1)
-        assert execute_query(db_url, "SELECT COUNT(*) FROM sales") == [(9,)]
-        assert sync_file_to_db(first, job, db_url) == 2
-        rows = execute_query(
-            db_url,
-            "SELECT shop_id, CAST(sale_date AS TEXT), id, value "
-            "FROM sales ORDER BY shop_id, sale_date, id",
-        )
-        assert rows == [
-            (1, "2024-01-15", 1, "corrected"),
-            (1, "2024-01-15", 3, "keep"),
-            (1, "2024-01-16", 1, "original"),
-            (1, "2024-01-16", 2, "stale"),
-            (1, "2024-01-16", 3, "keep"),
-            (2, "2024-01-15", 1, "original"),
-            (2, "2024-01-15", 2, "stale"),
-            (2, "2024-01-15", 3, "keep"),
-        ]
+        path = tmp_path / "sales_2024-01-15.csv"
+        path.write_text("sale_id,value\n1,one\n2,two\n")
+        assert sync_file_to_db(path, job, db_url) == 2
+        path.write_text("sale_id,value\n99999999999,out of integer range\n")
+        assert sync_file_to_db_dry_run(path, job, db_url).rows_to_delete == 0
+        sync_file_to_db(path, job, db_url)
+        assert execute_query(db_url, "SELECT COUNT(*) FROM sales") == [(2,)]
 
     def test_filename_keys_check_captures_and_existing_schema(
         self, tmp_path: Path, db_url: str

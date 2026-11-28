@@ -247,7 +247,15 @@ filename_to_column:
       use_to_delete_old_rows: true
 ```
 
-Deletes stale rows only when **all three values** match.
+Deletes stale rows only when **all three values** match. Only marked columns are
+used, even when other filename values are part of the primary key.
+
+### Empty Files
+
+By default a file with no data rows deletes nothing. Set
+`zero_row_files_used_to_delete_old_rows: true` on `filename_to_column` to make it
+delete every row matching its `use_to_delete_old_rows` values. See
+[Configuration](configuration.md#automatic-cleanup).
 
 ### Benefits
 

@@ -255,6 +255,7 @@ class FilenameToColumn:
         columns: dict[str, FilenameColumnMapping],
         template: str | None = None,
         regex: str | None = None,
+        zero_row_files_used_to_delete_old_rows: bool = False,
     ) -> None:
         """Initialize filename to column mapping.
 
@@ -262,6 +263,9 @@ class FilenameToColumn:
             columns: Dictionary of column name to FilenameColumnMapping
             template: Filename template with [column_name] syntax (mutually exclusive with regex)
             regex: Regex pattern with named groups (mutually exclusive with template)
+            zero_row_files_used_to_delete_old_rows: If True, a file with no data rows
+                deletes every row matching its ``use_to_delete_old_rows`` values.
+                If False (default), such a file deletes nothing.
 
         Raises:
             ValueError: If both template and regex are specified, or neither is specified
@@ -272,6 +276,7 @@ class FilenameToColumn:
         self.columns = columns
         self.template = template
         self.regex = regex
+        self.zero_row_files_used_to_delete_old_rows = zero_row_files_used_to_delete_old_rows
 
         # Pre-compile regex
         if template:
@@ -828,10 +833,17 @@ class CrumpConfig:
                     datetime_format=datetime_format,
                 )
 
+            zero_row_deletes = ftc_data.get("zero_row_files_used_to_delete_old_rows", False)
+            if not isinstance(zero_row_deletes, bool):
+                raise ValueError(
+                    f"Job '{name}' filename_to_column zero_row_files_used_to_delete_old_rows "
+                    "must be true or false"
+                )
             filename_to_column = FilenameToColumn(
                 columns=ftc_columns,
                 template=ftc_data.get("template"),
                 regex=ftc_data.get("regex"),
+                zero_row_files_used_to_delete_old_rows=zero_row_deletes,
             )
 
         id_mapping: list[ColumnMapping] = []
@@ -1067,6 +1079,8 @@ class CrumpConfig:
 
                 if ftc_columns_dict:
                     ftc_dict["columns"] = ftc_columns_dict
+                if job.filename_to_column.zero_row_files_used_to_delete_old_rows:
+                    ftc_dict["zero_row_files_used_to_delete_old_rows"] = True
                 job_dict["filename_to_column"] = ftc_dict
 
             # Add indexes if present

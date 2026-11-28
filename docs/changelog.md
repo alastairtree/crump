@@ -9,9 +9,13 @@
 - Optional `datetime_format` (Python `strptime` format) on columns, primary keys and
   filename mappings.
 - Filename values can be part of a compound primary key: reference a filename
-  placeholder from `id_mapping` with `{source: filename}`. Upserts use the full key, and
-  stale-row cleanup (including dry runs) is scoped to every filename key value. See
+  placeholder from `id_mapping` with `{source: filename}`; the placeholder needs no
+  `columns` entry. Upserts use the full key; stale-row cleanup still uses only the
+  columns marked `use_to_delete_old_rows`. See
   [Compound Key with Filename Values](configuration.md#compound-key-with-filename-values).
+- `zero_row_files_used_to_delete_old_rows` on `filename_to_column` (default `false`):
+  when `true`, a file with no data rows deletes every row matching its
+  `use_to_delete_old_rows` values. See [Automatic Cleanup](configuration.md#automatic-cleanup).
 
 ### Upgrading
 

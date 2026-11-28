@@ -1029,7 +1029,7 @@ def test_computed_temporal_executes_once(
         assert "%d %b %Y %H:%M:%S" in messages[0]
 
 
-def _filename_key_job(tmp_path: Path, day: dict) -> Path:
+def _filename_key_job(tmp_path: Path, day_filename_column_extra_properties: dict) -> Path:
     config = tmp_path / "filename_keys.yml"
     config.write_text(
         yaml.safe_dump(
@@ -1044,7 +1044,9 @@ def _filename_key_job(tmp_path: Path, day: dict) -> Path:
                         "columns": {"value": "value"},
                         "filename_to_column": {
                             "template": "readings_[day].csv",
-                            "columns": {"day": {"db_column": "day", **day}},
+                            "columns": {
+                                "day": {"db_column": "day", **day_filename_column_extra_properties}
+                            },
                         },
                     }
                 }
