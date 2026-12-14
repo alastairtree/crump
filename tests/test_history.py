@@ -3,9 +3,10 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import psycopg
 import pytest
 
-from crump.config import CrumpConfig
+from crump.config import ColumnMapping, CrumpConfig, CrumpJob
 from crump.database import DatabaseConnection, sync_file_to_db
 from crump.history import (
     SyncHistoryEntry,
@@ -95,6 +96,39 @@ class TestHistoryUtils:
 
 class TestHistoryIntegration:
     """Integration tests for history tracking with real databases."""
+
+    @pytest.mark.parametrize("enable_history", [False, True])
+    def test_postgres_error_recovers_transaction(
+        self,
+        tmp_path: Path,
+        postgres_db: str,
+        enable_history: bool,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A server-side failure must not prevent history or reuse of the connection."""
+        csv_file = tmp_path / "data.csv"
+        csv_file.write_text("id,value\n1,not-a-number\n")
+        job = CrumpJob(
+            name="test",
+            target_table="measurements",
+            id_mapping=[ColumnMapping("id", "id")],
+            columns=[ColumnMapping("value", "value", data_type="double")],
+        )
+        with DatabaseConnection(postgres_db) as db:
+            with pytest.raises(psycopg.errors.InvalidTextRepresentation, match="not-a-number"):
+                db.sync_tabular_file(csv_file, job, enable_history=enable_history)
+            assert db.backend is not None
+            assert db.backend.fetchall("SELECT COUNT(*) FROM measurements") == [(0,)]
+            if enable_history:
+                history = db.backend.fetchall("SELECT success, error FROM _crump_history")
+                assert len(history) == 1
+                assert history[0][0] is False
+                assert "not-a-number" in history[0][1]
+            else:
+                assert not db.table_exists("_crump_history")
+            csv_file.write_text("id,value\n1,2.5\n")
+            assert db.sync_tabular_file(csv_file, job, enable_history=enable_history) == 1
+        assert "Failed to record sync history" not in caplog.text
 
     def test_ensure_history_table_exists(self, db_url: str) -> None:
         """Test history table creation."""

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+- Treat empty and whitespace-only numeric and boolean fields as missing values:
+  insert NULL for nullable fields, skip non-nullable fields in strict mode, or
+  use their type's default in permissive mode. This prevents PostgreSQL errors
+  such as `invalid input syntax for type double precision: ""`.
+- Roll back failed sync transactions before recording history, so PostgreSQL can
+  save the original error in `_crump_history` rather than failing with
+  `current transaction is aborted`.
+
 ## 0.10.0
 
 ### Added

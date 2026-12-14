@@ -31,6 +31,44 @@ class TestCLIBasics:
 class TestSyncCommand:
     """Test suite for sync command."""
 
+    @pytest.mark.parametrize(
+        ("mode", "nullable", "expected"),
+        [
+            ("strict", "true", [("1", None), ("2", None), ("3", 1.5)]),
+            ("strict", "false", [("3", 1.5)]),
+            ("permissive", "false", [("1", 0.0), ("2", 0.0), ("3", 1.5)]),
+        ],
+    )
+    def test_sync_blank_numeric_fields(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        db_url: str,
+        mode: str,
+        nullable: str,
+        expected: list[tuple[str, float | None]],
+    ) -> None:
+        config = tmp_path / "crump.yml"
+        config.write_text(f"""
+jobs:
+  measurements:
+    target_table: measurements
+    id_mapping:
+      id: id
+    failure_mode: {mode}
+    columns:
+      value: {{db_column: value, type: double, nullable: {nullable}}}
+""")
+        csv_file = tmp_path / "data.csv"
+        csv_file.write_text("id,value\n1,\n2,   \n3,1.5\n")
+        args = ["sync", str(csv_file), "--config", str(config), "--db-url", db_url, "--history"]
+        preview = cli_runner.invoke(main, [*args, "--dry-run"])
+        assert preview.exit_code == 0, preview.output
+        result = cli_runner.invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert execute_query(db_url, "SELECT id, value FROM measurements ORDER BY id") == expected
+        assert execute_query(db_url, "SELECT success FROM _crump_history") == [(True,)]
+
     @pytest.mark.parametrize("zero_row_deletes", [False, True])
     def test_sync_zero_row_file_cleanup(
         self, cli_runner: CliRunner, tmp_path: Path, db_url: str, zero_row_deletes: bool
