@@ -132,6 +132,10 @@ class DatabaseBackend(Protocol):
         """Commit the current transaction."""
         ...
 
+    def rollback(self) -> None:
+        """Roll back the current transaction."""
+        ...
+
     def close(self) -> None:
         """Close the connection."""
         ...
@@ -256,6 +260,10 @@ class PostgreSQLBackend:
     def commit(self) -> None:
         """Commit the current transaction."""
         self.conn.commit()
+
+    def rollback(self) -> None:
+        """Roll back the current transaction."""
+        self.conn.rollback()
 
     def close(self) -> None:
         """Close the connection."""
@@ -649,6 +657,10 @@ class SQLiteBackend:
     def commit(self) -> None:
         """Commit the current transaction."""
         self.conn.commit()
+
+    def rollback(self) -> None:
+        """Roll back the current transaction."""
+        self.conn.rollback()
 
     def close(self) -> None:
         """Close the connection."""
@@ -1542,6 +1554,7 @@ class DatabaseConnection:
         Handles:
         - Missing nullable fields → NULL (both modes)
         - Missing non-nullable fields → skip row (STRICT), default value (PERMISSIVE)
+        - Blank numeric/boolean fields → handled as missing fields
         - String exceeding varchar limit → skip row (STRICT), truncate (PERMISSIVE)
         - Integer out of range → skip row (STRICT), NULL if nullable else skip (PERMISSIVE)
         - Empty/null datetime → NULL if nullable, min datetime (PERMISSIVE), skip (STRICT)
@@ -1589,6 +1602,13 @@ class DatabaseConnection:
             is_missing = (
                 db_col not in row_data
                 or value is None
+                or (
+                    isinstance(value, str)
+                    and not value.strip()
+                    and col_mapping.data_type is not None
+                    and col_mapping.data_type.lower().strip()
+                    in ("integer", "int", "bigint", "float", "double", "boolean", "bool")
+                )
                 or (
                     value == ""
                     and col_mapping.csv_column is not None
@@ -2454,6 +2474,8 @@ class DatabaseConnection:
 
         except Exception as e:
             error_message = str(e)
+            if self.backend:
+                self.backend.rollback()
             raise
 
         finally:

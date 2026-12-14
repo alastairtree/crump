@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from crump.config import ColumnMapping, CrumpConfig, CrumpJob, FailureMode
-from crump.database import sync_file_to_db
+from crump.database import DatabaseConnection, sync_file_to_db, sync_file_to_db_dry_run
 from tests.db_test_utils import execute_query
 from tests.test_helpers import create_csv_file
 
@@ -122,6 +122,61 @@ jobs:
 # ---------------------------------------------------------------------------
 # Database sync tests — missing nullable field (runs against both backends)
 # ---------------------------------------------------------------------------
+
+
+class TestBlankTypedFields:
+    @pytest.mark.parametrize(
+        "data_type", ["integer", "int", "bigint", "float", "double", "boolean", "bool"]
+    )
+    @pytest.mark.parametrize("nullable", [None, True, False])
+    @pytest.mark.parametrize("mode", [FailureMode.STRICT, FailureMode.PERMISSIVE])
+    def test_blank_values_follow_missing_field_rules(
+        self, data_type: str, nullable: bool | None, mode: FailureMode
+    ) -> None:
+        mapping = ColumnMapping("value", "value", data_type=data_type, nullable=nullable)
+        job = CrumpJob(
+            name="test",
+            target_table="values",
+            id_mapping=[ColumnMapping("id", "id")],
+            columns=[mapping],
+            failure_mode=mode,
+        )
+        db = DatabaseConnection("sqlite:///:memory:")
+        for blank in ("", " \t "):
+            row = {"id": "1", "value": blank}
+            warnings: dict[str, int] = {}
+            result = db._validate_and_fix_row(row.copy(), [mapping], job, row, warnings)
+            if nullable is not False:
+                assert result == {"id": "1", "value": None}
+                assert warnings == {}
+            elif mode == FailureMode.STRICT:
+                assert result is None
+                assert warnings == {"skip:missing_non_nullable:value": 1}
+            else:
+                expected = False if data_type in ("boolean", "bool") else 0
+                assert result == {"id": "1", "value": expected}
+                assert len(warnings) == 1
+
+    def test_blank_numeric_sync_and_preview(self, tmp_path: Path, db_url: str) -> None:
+        csv_file = tmp_path / "data.csv"
+        csv_file.write_text("id,value,label\n1,,\n2,   ,   \n3,1.5,valid\n")
+        job = CrumpJob(
+            name="test",
+            target_table="blank_values",
+            id_mapping=[ColumnMapping("id", "id")],
+            columns=[
+                ColumnMapping("value", "value", data_type="double"),
+                ColumnMapping("label", "label", data_type="text"),
+            ],
+        )
+        assert sync_file_to_db_dry_run(csv_file, job, db_url).rows_to_sync == 3
+        assert sync_file_to_db(csv_file, job, db_url, enable_history=True) == 3
+        assert execute_query(db_url, "SELECT id, value, label FROM blank_values ORDER BY id") == [
+            ("1", None, ""),
+            ("2", None, "   "),
+            ("3", 1.5, "valid"),
+        ]
+        assert execute_query(db_url, "SELECT success FROM _crump_history") == [(True,)]
 
 
 class TestMissingNullableField:
